@@ -12,13 +12,21 @@
 #   jobs:
 #     release:
 #       uses: tioan/.github/.github/workflows/release.yml@<commit sha>
+#       # with:
+#       #   changelog: plugin/CHANGELOG.md   # default: CHANGELOG.md
 #
-# Needs an annotated tag vX.Y.Z and a section "## vX.Y.Z – YYYY-MM-DD" in
-# CHANGELOG.md at the tag. A release that already exists is left alone.
+# Needs an annotated tag vX.Y.Z and a section "## vX.Y.Z – YYYY-MM-DD" in the
+# changelog at the tag; "## X.Y.Z (YYYY-MM-DD)" (no v) is read as well. A
+# release that already exists is left alone.
 name: release
 
 on:
   workflow_call:
+    inputs:
+      changelog:
+        description: Path of the changelog file in the repository
+        type: string
+        default: CHANGELOG.md
 
 permissions:
   contents: write
@@ -33,8 +41,13 @@ jobs:
           REPO: ${{ github.repository }}
           TAG: ${{ github.ref_name }}
           REF_TYPE: ${{ github.ref_type }}
+          CHANGELOG: ${{ inputs.changelog }}
         run: |
           set -euo pipefail
+          # TECHO5 add-ons are pinned by hash in the add-on catalog: they release only
+          # through their own CI with binaries, SHA256SUMS and addon.json.
+          [[ $REPO != */techo5-* ]] \
+            || { echo "::error::$REPO is a TECHO5 add-on: it releases through its own workflow"; exit 1; }
           [[ $REF_TYPE == tag && $TAG =~ ^v[0-9]+(\.[0-9]+)+$ ]] \
             || { echo "::error::not a vX.Y.Z tag: $REF_TYPE $TAG"; exit 1; }
           # An annotated tag is a "tag" object; a lightweight one points at the commit.
@@ -44,11 +57,12 @@ jobs:
             echo "release $TAG already exists, nothing to do"; exit 0
           fi
           gh api -H 'Accept: application/vnd.github.raw+json' \
-            "repos/$REPO/contents/CHANGELOG.md?ref=$TAG" > changelog.md
+            "repos/$REPO/contents/$CHANGELOG?ref=$TAG" > changelog.md
           # Body of the section up to the next "## " heading, blank edges trimmed.
-          awk -v t="$TAG" '
-            /^## / { if (on) exit; on = (index($0, "## " t " ") == 1); next }
+          # The heading's first word is the version, with or without a leading v.
+          awk -v t="${TAG#v}" '
+            /^## / { if (on) exit; h = $2; sub(/^v/, "", h); on = (h == t); next }
             on { if (NF) { while (b-- > 0) print ""; b = 0; print; n = 1 } else if (n) b++ }
           ' changelog.md > notes.md
-          [[ -s notes.md ]] || { echo "::error::no section '## $TAG – date' in CHANGELOG.md at the tag"; exit 1; }
+          [[ -s notes.md ]] || { echo "::error::no section for $TAG in $CHANGELOG at the tag"; exit 1; }
           gh release create "$TAG" --repo "$REPO" --verify-tag --title "$TAG" --notes-file notes.md
