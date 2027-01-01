@@ -1,0 +1,56 @@
+# Reusable workflow: run a repository's checks on every push and pull request.
+#
+# Caller (one small file per repository):
+#
+#   name: check
+#   on:
+#     push:
+#       branches: [main]
+#     pull_request:
+#   permissions:
+#     contents: read
+#   jobs:
+#     check:
+#       uses: tioan/.github/.github/workflows/check.yml@<commit sha>
+#       # with:
+#       #   command: npm ci && npm test                     # default: nix flake check -L
+#       #   runners: '["ubuntu-latest", "macos-latest"]'    # default: ["ubuntu-latest"]
+#
+# `nix flake check` builds only the checks of the runner's own system, so name
+# a runner for every system whose checks should run. NixOS VM tests run on the
+# Linux runners: install-nix-action enables KVM there. Nix is installed only
+# where the repository has a flake.nix.
+name: check
+
+on:
+  workflow_call:
+    inputs:
+      command:
+        description: Command that runs the checks, started in the repository root
+        type: string
+        default: nix flake check -L
+      runners:
+        description: JSON list of runner labels, one job each
+        type: string
+        default: '["ubuntu-latest"]'
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: ${{ fromJSON(inputs.runners) }}
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
+        if: hashFiles('flake.nix') != ''
+      - name: Run the checks
+        env:
+          COMMAND: ${{ inputs.command }}
+        run: bash -euo pipefail -c "$COMMAND"
